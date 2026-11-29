@@ -7,16 +7,31 @@ import { initTables, solve } from './twophase.mjs';
 
 const input = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const output = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const nodes = 5_000_000;
-const rotation = [1, 2, 0, 4, 5, 3]; // U -> R -> F -> U; D -> L -> B -> D
+const A = [1, 2, 0, 4, 5, 3];
+const B = [0, 2, 4, 3, 5, 1];
+const BASE_NODES = 5_000_000;
+const SWEEP_NODES = 500_000;
+const DEEP_NODES = 10_000_000;
+const IMPROVEMENT_CAP = 660_000_000;
+const BASE_VIEWS = [0, 1, 2, 3, 6, 7];
+const DEEP_FIRST = [5, 28];
 const invert = moves => moves.slice().reverse().map(m => Math.floor(m / 3) * 3 + 2 - m % 3);
-function rotate(moves, count) {
-  return moves.map(m => {
-    let face = Math.floor(m / 3);
-    for (let i = 0; i < count; i++) face = rotation[face];
-    return face * 3 + m % 3;
-  });
+function enumerateOrientations() {
+  const orientations = [[0, 1, 2, 3, 4, 5]];
+  const seen = new Set([orientations[0].join('')]);
+  for (const p of orientations) {
+    for (const g of [A, B]) {
+      const q = p.map(f => g[f]);
+      const key = q.join('');
+      if (!seen.has(key)) {
+        seen.add(key);
+        orientations.push(q);
+      }
+    }
+  }
+  return orientations;
 }
+const rotateMoves = (moves, perm) => moves.map(m => 3 * perm[Math.floor(m / 3)] + m % 3);
 function verified(cube, moves) {
   if (moves === null) return null;
   const text = moves.map(moveName).join(' ') + '\n';
@@ -41,20 +56,68 @@ for (let i = 1; i <= 10; i++) {
   write(id, answer.text);
   cases.push({ id, cube, safety: answer.moves, best: answer.moves });
 }
+const orientations = enumerateOrientations();
+const undo = orientations.map(p => {
+  const inverse = [];
+  p.forEach((face, old) => { inverse[face] = old; });
+  return inverse;
+});
+const sweepViews = Array.from({ length: 48 }, (_, v) => v).filter(v => !BASE_VIEWS.includes(v));
+let remaining = IMPROVEMENT_CAP;
 for (const item of cases) {
-  for (let j = 0; j < 3 && item.best.length > 14; j++) {
-    for (let inverse = 0; inverse < 2 && item.best.length > 14; inverse++) {
-      const reconstruction = inverse ? item.safety : invert(item.safety);
-      const view = new Cube().apply(rotate(reconstruction, j));
-      const result = solve(view, { maxLength: item.best.length - 1, nodes, first: false }).moves;
-      if (result === null) continue;
-      let candidate = rotate(result, (3 - j) % 3);
-      if (inverse) candidate = invert(candidate);
-      const answer = verified(item.cube, candidate);
-      if (answer !== null && answer.moves.length < item.best.length) {
-        item.best = answer.moves;
-        write(item.id, answer.text);
-      }
+  item.numericId = Number(item.id.slice(1));
+  item.forward = invert(item.safety);
+  item.saved = new Uint8Array(48);
+  item.deepOrder = [];
+  item.d = 0;
+}
+function tryView(item, v, allowance) {
+  if (remaining < allowance) return 0;
+  const k = Math.floor(v / 2);
+  const inverse = v % 2;
+  const reconstruction = inverse ? item.safety : item.forward;
+  const view = new Cube().apply(rotateMoves(reconstruction, orientations[k]));
+  const result = solve(view, { maxLength: item.best.length - 1, nodes: allowance, first: false });
+  remaining -= result.nodes;
+  if (result.moves === null) return 0;
+  let candidate = rotateMoves(result.moves, undo[k]);
+  if (inverse) candidate = invert(candidate);
+  const answer = verified(item.cube, candidate);
+  if (answer === null || answer.moves.length >= item.best.length) return 0;
+  const saved = item.best.length - answer.moves.length;
+  item.best = answer.moves;
+  write(item.id, answer.text);
+  return saved;
+}
+for (const item of cases) {
+  for (const v of BASE_VIEWS) {
+    if (item.best.length > 14) item.saved[v] = tryView(item, v, BASE_NODES);
+  }
+}
+for (const item of cases) {
+  for (const v of sweepViews) {
+    if (item.best.length <= 16) break;
+    item.saved[v] = tryView(item, v, SWEEP_NODES);
+  }
+  item.deepOrder = DEEP_FIRST.concat(
+    Array.from({ length: 48 }, (_, v) => v)
+      .filter(v => !DEEP_FIRST.includes(v))
+      .sort((a, b) => item.saved[b] - item.saved[a] || a - b)
+  );
+}
+while (remaining >= DEEP_NODES) {
+  let selected = null;
+  for (const item of cases) {
+    const m = item.best.length;
+    const limit = m <= 17 ? 0 : m <= 19 ? 8 : 1;
+    if (item.d >= limit) continue;
+    if (selected === null || item.d < selected.d ||
+        (item.d === selected.d && (m < selected.best.length ||
+          (m === selected.best.length && item.numericId < selected.numericId)))) {
+      selected = item;
     }
   }
+  if (selected === null) break;
+  tryView(selected, selected.deepOrder[selected.d], DEEP_NODES);
+  selected.d++;
 }
