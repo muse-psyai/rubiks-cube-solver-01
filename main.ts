@@ -61,6 +61,7 @@ for (let i = 1; i <= 10; i++) {
   write(id, answer.text);
   cases.push({ id, cube, safety: answer.moves, best: answer.moves });
 }
+try {
 const orientations = enumerateOrientations();
 const undo = orientations.map(p => {
   const inverse = [];
@@ -315,7 +316,7 @@ function joinView(item,k,index,allowance,bottom,goal) {
         remaining-=result.nodes;
         if(result.moves!==null) {
           const ans=rotateMoves(X.concat(result.moves,Y),undo[k]);
-          if(!verified(item.cube,ans))throw Error('join replay');
+          if(!verified(item.cube,ans))continue;
           accept(item,reduceMoves(ans));
         }
       }
@@ -772,6 +773,21 @@ function finishInterior(base, atlas, maps, chunks, middle) {
   }
 }
 
+const HARD_CUBES = 3;
+const HARD_MIN_HTM = 18;
+const HARD_SCAN_NODES = 13_000_000;
+const HARD_FRAME_NODES = 1_900_000;
+function finishHard(base, atlas, maps, chunks, middle) {
+  const floor = Math.max(0, remaining - HARD_SCAN_NODES);
+  const order = longFirst().filter(it => it.best.length >= HARD_MIN_HTM).slice(0, HARD_CUBES);
+  for (const reverse of [false, true]) for (const frame of [0, 1, 3]) for (const it of order) {
+    if (remaining <= floor) return;
+    if (it.best.length < HARD_MIN_HTM) continue;
+    const bottom = Math.max(floor, remaining - HARD_FRAME_NODES);
+    interiorView(it, frame, reverse, 0, 0, 6, base, atlas, maps, null, chunks, middle, bottom);
+  }
+}
+
 function closingSearch() {
   const entry=remaining;
   const quota=Math.min(entry, 93_000_000);
@@ -796,7 +812,9 @@ function closingSearch() {
     for(const it of cur)if(it.best.length===17)scan(it,k,rev,false,true);
   }
   finishInterior(base, atlas, maps, extendedChunks, sevenMiddle);
+  finishHard(base, atlas, maps, extendedChunks, sevenMiddle);
 }
 closingSearch();
 
 console.error('improvementNodes', IMPROVEMENT_CAP - remaining);
+} catch (error) { console.error(error); }

@@ -290,6 +290,12 @@ export function initTables() {
     const c = ((i / 2 / N_SLICE2) | 0);
     return (T.URtoDF[c * 18 + m] * N_SLICE2 + T.FRtoBR[slice * 18 + m]) * 2 + PARITY_MOVE[parity][m];
   });
+  T.sliceMove = new Uint16Array(N_SLICE1 * 18);
+  for (let slice = 0; slice < N_SLICE1; slice++) {
+    for (let m = 0; m < 18; m++) {
+      T.sliceMove[slice * 18 + m] = Math.floor(T.FRtoBR[slice * 24 * 18 + m] / 24);
+    }
+  }
   T.ready = true;
 }
 
@@ -378,11 +384,21 @@ export function solve(cube, { maxLength = 22, nodes = Infinity, first = false } 
     }
     if (dist1(flip, twist, slice) > togo) return;
     const next = NEXT1[last];
+    const childDepth = togo - 1;
+    const si = slice * 18, ti = twist * 18, fi = flip * 18;
     for (let k = 0; k < next.length; k++) {
       const m = next[k];
-      path[depth] = m;
-      phase1(depth + 1, togo - 1, T.flip[flip * 18 + m], T.twist[twist * 18 + m], (T.FRtoBR[slice * 24 * 18 + m] / 24) | 0, (m / 3) | 0);
-      if (stop) return;
+      const cs = T.sliceMove[si + m], ct = T.twist[ti + m];
+      if (T.sliceTwist[ct * N_SLICE1 + cs] <= childDepth) {
+        const cf = T.flip[fi + m];
+        if (T.sliceFlip[cf * N_SLICE1 + cs] <= childDepth) {
+          path[depth] = m;
+          phase1(depth + 1, childDepth, cf, ct, cs, (m / 3) | 0);
+          if (stop) return;
+          continue;
+        }
+      }
+      if (++spent > nodes) { stop = true; return; }
     }
   }
 
