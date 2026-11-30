@@ -668,6 +668,110 @@ function wideView(item,k,rev,base,atlas,maps,chunks,middle,bottom,start,end,oute
     }
   }
 }
+// Index shallow source cosets in spare link storage. Word buckets stay in the depth-six index.
+function shortSources(base, maps) {
+  const keys = base.link.subarray(base.used + 1);
+  if (keys.length < 7_803) throw Error('interior catalog capacity');
+  const seen = new Set();
+  function visit(d, twist, flip, slice, last) {
+    remaining--;
+    const key = qkey(twist, flip, slice);
+    if (!seen.has(key)) {
+      keys[seen.size] = key;
+      seen.add(key);
+    }
+    if (d === 4) return;
+    for (const move of nextEnds[last]) {
+      const map = maps[move];
+      visit(d + 1, map.twist[twist], map.flip[flip], map.slice[slice], Math.floor(move / 3));
+    }
+  }
+  visit(0, 0, 0, rankMask[3840], 6);
+  return keys.subarray(0, seen.size);
+}
+function longestBlock(side) {
+  let lo = 0, hi = 0;
+  for (let a = 0; a < 3; a++) {
+    let start = 0;
+    for (let i = 0; i < side.length; i++) {
+      if (side[i] % 3 !== 1 && Math.floor(side[i] / 3) % 3 !== a) start = i + 1;
+      if (i + 1 - start > hi - lo) { lo = start; hi = i + 1; }
+    }
+  }
+  return [lo, hi];
+}
+function interiorView(it, k, rev, left, right, depth, base, atlas, maps, short, chunks, middle, floor) {
+  const side = rotateMoves(rev ? invert(it.best) : it.best, orientations[k]);
+  const A = side.slice(0,left), B = right ? side.slice(-right) : [];
+  const view = new Cube().apply(B).apply(invert(side)).apply(A);
+  const T = quotientMaps(view), cp = new Uint8Array(8), ep = new Uint8Array(12), ws = [];
+  const shallow = depth < 6, count = shallow ? short.length : base.distinct;
+  const limit = 19 ** depth;
+  for (let i = 0; i < count && remaining > floor; i++) {
+    remaining--;
+    const key = shallow ? short[i] : base.unique[i], t = Math.floor(key / 495);
+    const dest = qkey(T.twist[t >>> 11], T.flip[t % 2048], T.slice[key % 495]);
+    if (!atlas.has(dest)) continue;
+    getEnds(dest, base, maps, ws, floor);
+    if (remaining <= floor) return;
+    remaining--;
+    const slot = shallow ? base.slot(key) : base.active[i];
+    for (let j = base.head[slot]; j; j = base.link[j]) {
+      if (remaining <= floor) return;
+      remaining--;
+      const y = base.code[j];
+      if (y >= limit) continue;
+      const y0 = y % radix, y1 = Math.floor(y/radix) % radix, y2 = Math.floor(y/radix**2);
+      for (const w of ws) {
+        if (remaining <= floor) return;
+        remaining--;
+        const w0 = w % radix, w1 = Math.floor(w/radix) % radix, w2 = Math.floor(w/radix**2);
+        composePart(cp,8,y0,y1,y2,w0,w1,w2,chunks.fc,chunks.ic,view.cp);
+        composePart(ep,12,y0,y1,y2,w0,w1,w2,chunks.fe,chunks.ie,view.ep);
+        const p = middle.get(subgroupKey(cp,ep));
+        if (p === undefined) continue;
+        const found = reduceMoves(A.concat(invert(word(w)),invert(word(p)),word(y),B));
+        if (found.length >= it.best.length) continue;
+        const answer = rotateMoves(found,undo[k]);
+        if (accept(it,rev ? invert(answer) : answer)) return;
+      }
+    }
+  }
+}
+
+function finishInterior(base, atlas, maps, chunks, middle) {
+  const order = longFirst();
+  const floor = Math.max(0, remaining - 6_500_000);
+  if (order[0].best.length < 17 || remaining - floor < 20_781) return;
+
+  const short = shortSources(base, maps);
+  const seen = new Set();
+  function trySplit(item, reverse, leftMax, rightMax, depth, frames, allowance) {
+    const side = reverse ? invert(item.best) : item.best;
+    const [start, end] = longestBlock(side);
+    const left = Math.min(leftMax, start);
+    const right = Math.min(rightMax, side.length - end);
+    for (const frame of frames) {
+      if (item.best.length !== side.length || remaining <= floor) break;
+      const key = [item.id, side.length, reverse, frame, left, right, depth].join('/');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const bottom = Math.max(floor, remaining - allowance);
+      interiorView(item, frame, reverse, left, right, depth, base, atlas, maps, short, chunks, middle, bottom);
+    }
+  }
+  for (const [left, right] of [[0, 0], [3, 0], [0, 3], [1, 1]]) {
+    for (const item of order) for (const reverse of [false, true]) {
+      if (item.best.length >= 17 && remaining > floor)
+        trySplit(item, reverse, left, right, 4, [0, 1, 3], 90_000);
+    }
+  }
+  for (const item of order) for (const reverse of [true, false]) {
+    if (item.best.length >= 18 && remaining > floor)
+      trySplit(item, reverse, 0, 0, 6, [2, 4, 5], 950_000);
+  }
+}
+
 function closingSearch() {
   const entry=remaining;
   const quota=Math.min(entry, 93_000_000);
@@ -691,6 +795,7 @@ function closingSearch() {
     for(const it of cur)if(it.best.length>=18)scan(it,k,rev,true,false);
     for(const it of cur)if(it.best.length===17)scan(it,k,rev,false,true);
   }
+  finishInterior(base, atlas, maps, extendedChunks, sevenMiddle);
 }
 closingSearch();
 
