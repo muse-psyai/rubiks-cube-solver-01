@@ -16,7 +16,7 @@ const IMPROVEMENT_CAP = 660_000_000;
 const BASE_VIEWS = [0, 1, 2, 3, 6, 7];
 const DEEP_FIRST = [5, 28];
 const TARGET = 17;
-const DEEP_OPEN_NODES = 40_000_000;
+const DEEP_OPEN_NODES = 30_000_000;
 const FORCED_FACES = [1, 2, 4, 5];
 const FORCED_ORIENTATIONS = [0, 1, 3];
 const FORCED_POWERS = [0, 2];
@@ -77,6 +77,8 @@ for (const item of cases) {
   item.p = 0;
   item.t = 0;
   item.r = 0;
+  item.g = 0;
+  item.h = 0;
 }
 function searchView(T, Q, v, ceiling, allowance, floor, cachedForward) {
   if (remaining - floor < allowance) return null;
@@ -151,6 +153,20 @@ function extend(jobs) {
 }
 const pairs = extend(singles);
 const triples = extend(pairs);
+function prependPhaseTwo(jobs) {
+  const result = [];
+  for (const m of [0, 2, 9, 11, 1, 4, 7, 10, 13, 16]) {
+    const face = Math.floor(m / 3);
+    for (const job of jobs) {
+      const next = Math.floor(job.moves[0] / 3);
+      if (face === next || (face === (next + 3) % 6 && face > next)) continue;
+      result.push({ moves: [m, ...job.moves], k: job.k, inverse: job.inverse });
+    }
+  }
+  return result;
+}
+const mixedPairs = prependPhaseTwo(singles);
+const mixedTriples = prependPhaseTwo(mixedPairs);
 let floor = Math.max(0, remaining - 300_000_000);
 for (const item of cases) {
   for (const v of BASE_VIEWS) {
@@ -179,8 +195,8 @@ while (remaining - floor >= DEEP_NODES) {
   tryView(selected, DEEP_FIRST[selected.d], DEEP_NODES, floor);
   selected.d++;
 }
-function runPrefixes(counter, jobs, minLength, allowance, phaseFloor) {
-  while (remaining - phaseFloor >= allowance) {
+function runPrefixes(counter, jobs, minLength, allowance, phaseFloor, priceAt18 = allowance) {
+  while (remaining - phaseFloor >= Math.min(allowance, priceAt18)) {
     let selected = null;
     for (const item of cases) {
       if (item.best.length < minLength || item[counter] >= jobs.length) continue;
@@ -191,11 +207,15 @@ function runPrefixes(counter, jobs, minLength, allowance, phaseFloor) {
       }
     }
     if (selected === null) break;
-    tryForced(selected, jobs[selected[counter]], allowance, phaseFloor);
+    const price = selected.best.length === 18 ? priceAt18 : allowance;
+    if (remaining - phaseFloor < price) break;
+    tryForced(selected, jobs[selected[counter]], price, phaseFloor);
     selected[counter]++;
   }
 }
 runPrefixes('s', singles, 18, 250_000, Math.max(0, remaining - 120_000_000));
 runPrefixes('p', pairs, 19, 25_000, Math.max(0, remaining - 48_000_000));
-runPrefixes('t', triples, 19, 10_000, 15_000_000);
-runPrefixes('r', singles, 19, 1_000_000, 0);
+runPrefixes('t', triples, 19, 10_000, 30_000_000);
+runPrefixes('r', singles.slice(0, 16), 19, 750_000, 20_000_000);
+runPrefixes('g', mixedTriples, 18, 5_000, 5_000_000, 2_500);
+runPrefixes('h', mixedPairs, 19, 25_000, 0);
