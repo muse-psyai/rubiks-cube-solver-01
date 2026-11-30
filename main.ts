@@ -740,9 +740,9 @@ function interiorView(it, k, rev, left, right, depth, base, atlas, maps, short, 
   }
 }
 
-function finishInterior(base, atlas, maps, chunks, middle) {
+function finishInterior(base, atlas, maps, chunks, middle, quota = 6_500_000) {
   const order = longFirst();
-  const floor = Math.max(0, remaining - 6_500_000);
+  const floor = Math.max(0, remaining - quota);
   if (order[0].best.length < 17 || remaining - floor < 20_781) return;
 
   const short = shortSources(base, maps);
@@ -780,6 +780,10 @@ const HARD_FRAME_NODES = 1_900_000;
 const PROMOTION_NODES = HARD_FRAME_NODES;
 const RESCUE_MIN_HTM = 20;
 const RESCUE_NODES = 8_000_000;
+const FINAL_INTERIOR_NODES = 950_000;
+const FINAL_FRAME_NODES = 6_500_000;
+const ROTATED_FRAME_NODES = 6_500_000;
+const ROTATED_JOB_NODES = 300_000;
 
 function hardTargets() {
   return longFirst().filter(it => it.best.length >= HARD_MIN_HTM).slice(0, HARD_CUBES);
@@ -822,6 +826,19 @@ function searchPromoted(original, base, atlas, maps, chunks, middle) {
   }
 }
 
+function finalFrames(base, atlas, maps, chunks, middle, views, quota, perJob) {
+  const order = longFirst().filter(it => it.best.length >= HARD_MIN_HTM);
+  const floor = Math.max(0, remaining - quota);
+  for (const [frame, reverse] of views) {
+    for (const it of order) {
+      if (remaining <= floor) return;
+      if (it.best.length < HARD_MIN_HTM) continue;
+      const bottom = Math.max(floor, remaining - perJob);
+      interiorView(it, frame, reverse, 0, 0, 6, base, atlas, maps, null, chunks, middle, bottom);
+    }
+  }
+}
+
 function closingSearch() {
   const entry=remaining;
   const quota=Math.min(entry, 93_000_000);
@@ -849,11 +866,21 @@ function closingSearch() {
   const original = hardTargets();
   finishHard(base, atlas, maps, extendedChunks, sevenMiddle, original);
   searchPromoted(original, base, atlas, maps, extendedChunks, sevenMiddle);
+  return () => {
+    finishInterior(base, atlas, maps, extendedChunks, sevenMiddle, FINAL_INTERIOR_NODES);
+    const finalViews = [true, false].flatMap(reverse =>
+      [2, 4, 5].map(frame => [frame, reverse]));
+    finalFrames(base, atlas, maps, extendedChunks, sevenMiddle, finalViews, FINAL_FRAME_NODES, 950_000);
+    const rotatedViews = Array.from({length: 18}, (_, i) => i + 6)
+      .flatMap(frame => [[frame, true], [frame, false]]);
+    finalFrames(base, atlas, maps, extendedChunks, sevenMiddle, rotatedViews, ROTATED_FRAME_NODES, ROTATED_JOB_NODES);
+  };
 }
-closingSearch();
+const finalCleanup = closingSearch();
 
 const longest = longFirst()[0];
 if (longest.best.length >= RESCUE_MIN_HTM) tryView(longest, 0, RESCUE_NODES);
+finalCleanup?.();
 
 console.error('improvementNodes', IMPROVEMENT_CAP - remaining);
 } catch (error) { console.error(error); }
