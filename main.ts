@@ -780,11 +780,26 @@ const HARD_FRAME_NODES = 1_900_000;
 function finishHard(base, atlas, maps, chunks, middle) {
   const floor = Math.max(0, remaining - HARD_SCAN_NODES);
   const order = longFirst().filter(it => it.best.length >= HARD_MIN_HTM).slice(0, HARD_CUBES);
-  for (const reverse of [false, true]) for (const frame of [0, 1, 3]) for (const it of order) {
-    if (remaining <= floor) return;
-    if (it.best.length < HARD_MIN_HTM) continue;
-    const bottom = Math.max(floor, remaining - HARD_FRAME_NODES);
-    interiorView(it, frame, reverse, 0, 0, 6, base, atlas, maps, null, chunks, middle, bottom);
+  const groups = new Map();
+  for (const it of order) {
+    const length = it.best.length;
+    if (!groups.has(length)) groups.set(length, []);
+    groups.get(length).push(it);
+  }
+  const byLength = Array.from(groups.values()).reverse();
+  for (const reverse of [false, true]) for (const frame of [0, 1, 3]) {
+    const frameCredit = remaining - floor;
+    if (frameCredit <= 0) return;
+    // Each starting length may use the credit present when this frame began.
+    for (const group of byLength) {
+      const groupFloor = Math.max(0, remaining - frameCredit);
+      for (const it of group) {
+        if (remaining <= groupFloor) break;
+        if (it.best.length < HARD_MIN_HTM) continue;
+        const bottom = Math.max(groupFloor, remaining - HARD_FRAME_NODES);
+        interiorView(it, frame, reverse, 0, 0, 6, base, atlas, maps, null, chunks, middle, bottom);
+      }
+    }
   }
 }
 
