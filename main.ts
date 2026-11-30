@@ -495,6 +495,7 @@ function exactScan(item,k,inv,ext,index,chunks,middle,bottom,goal){
 }
 const longFirst=()=>cases.slice().sort((a,b)=>b.best.length-a.best.length || a.numericId-b.numericId);
 const outsideTurns=[17,14,8,5,15,12,6,3];
+let extendedKeys, extendedChunks, sevenMiddle;
 function firstExtended(index,chunks,middle,bottom) {
   const longer=longFirst().filter(it=>it.best.length>=18);
   for(const k of [0,1,3])for(const it of longer)
@@ -508,6 +509,7 @@ if (cases.some(it=>it.best.length>=17)) {
   if(remaining-bottom>=extCost+middleCost+chunkCost){
     remaining-=extCost+middleCost+chunkCost;
     const index=extendedIndex(),chunks=makeChunks(),middle=middleTable(6).states;
+    extendedKeys=index.unique;extendedChunks=chunks;
     firstExtended(index,chunks,middle,bottom);
 // Extend the solution prefix by DFS, then jump through the end index into H.
 const steps=Array.from({length:7},(_,p)=>Array.from({length:18},(_,m)=>m).filter(m=>legal(p,m)));
@@ -555,7 +557,7 @@ function bridgeScan(it,k,inv,tail,depth,index,middle,maps,bottom,goal) {
     const bridgeFloor=Math.max(0,remaining-8000000);
     if(cases.some(it=>it.best.length>=17) && remaining-bridgeFloor>=1133168){
       remaining-=1133168;
-      const extendedMiddle=middleTable(7);
+      const extendedMiddle=middleTable(7);sevenMiddle=extendedMiddle.states;
       if(extendedMiddle.count!==1133168 || extendedMiddle.states.size!==883485)throw Error('middle seven count');
       const maps=bridgeMaps(), order=longFirst().filter(it=>it.best.length>=17);
       for(const k of [0,1,3])for(const inv of [true,false])
@@ -571,14 +573,102 @@ const deepFloor=Math.max(0,remaining-60000000);
 for(const it of longFirst()){
   if(it.best.length>=18 && remaining-deepFloor>=15000000)tryView(it,6,15000000,deepFloor);
 }
-const retryFloor=Math.max(0,remaining-48000000);
-for(const it of cases)it.retry4=0;
-runPrefixes('retry4',singles,19,4000000,retryFloor);
-const lastOrder=longFirst().filter(it=>it.best.length>=17);
-const lateViews=[7,5,28,0,1,2,3,9,11,15,17,19,21,23,25,27,29,31,33,35,37,39,41,43,45,47];
-for(const v of lateViews)for(const it of lastOrder){
-  if(it.best.length>=17 && remaining>=15000000)tryView(it,v,15000000,0);
+function fullEndKeys(base,maps) {
+  const count=base.distinct*18;
+  const work=new Uint32Array(count);
+  let n=0;
+  for(let i=0;i<base.distinct;i++){
+    const raw=base.unique[i],c=raw%495,t=Math.floor(raw/495),b=t%2048,a=t>>>11;
+    for(const map of maps)work[n++]=qkey(map.twist[a],map.flip[b],map.slice[c]);
+  }
+  work.sort();
+  n=0;
+  for(let i=0;i<work.length;i++)if(i===0 || work[i]!==work[i-1])work[n++]=work[i];
+  const keys=work.subarray(0,n), starts=new Uint32Array(Math.ceil((2187*2048*495)/1024)+1);
+  let j=0;
+  for(let i=0;i<starts.length;i++){
+    while(j<n && (keys[j]>>>10)<i)j++;
+    starts[i]=j;
+  }
+  function has(key){
+    const hi=key>>>10,stop=starts[hi+1];
+    for(let i=starts[hi];i<stop;i++) if(keys[i]===key)return true;
+    return false;
+  }
+  return {keys,has,visits:2*count+n+starts.length};
 }
-const tailFloor=0;
-for(const it of cases)it.retry1=0;
-runPrefixes('retry1',singles,18,1000000,tailFloor);
+function getEnds(key,base,maps,out,bottom) {
+  out.length=0;
+  const {head,link,code,slot}=base;
+  if(remaining<=bottom)return;
+  remaining--;
+  for(let j=head[slot(key)];j;j=link[j]){
+    if(remaining<=bottom)return;
+    remaining--;out.push(code[j]);
+  }
+  const c=key%495,t=Math.floor(key/495),b=t%2048,a=t>>>11;
+  for(let m=0;m<18;m++){
+    if(remaining<=bottom)return;
+    remaining--;
+    const map=maps[m-m%3+2-m%3];
+    const h=slot(qkey(map.twist[a],map.flip[b],map.slice[c]));
+    for(let j=head[h];j;j=link[j]){
+      if(remaining<=bottom)return;
+      remaining--;
+      const path=code[j];
+      if(path<2476099 || !legal(Math.floor((path%19-1)/3),m))continue;
+      out.push(path*19+m+1);
+    }
+  }
+}
+function wideView(item,k,rev,base,atlas,maps,chunks,middle,bottom,start,end,outer=[]) {
+  const view=new Cube().apply(rotateMoves(rev?item.best:invert(item.best),orientations[k])).apply(outer);
+  const right=quotientMaps(view),cp=new Uint8Array(8),ep=new Uint8Array(12);
+  const ys=[],ws=[],initial=item.best.length;
+  for(let i=start;i<end && remaining>bottom && item.best.length===initial;i++){
+    remaining--;
+    const key=atlas.keys[i],c=key%495,t=Math.floor(key/495),b=t%2048,a=t>>>11;
+    const dest=qkey(right.twist[a],right.flip[b],right.slice[c]);
+    if(!atlas.has(dest))continue;
+    getEnds(key,base,maps,ys,bottom);getEnds(dest,base,maps,ws,bottom);
+    for(const y of ys){
+      const y0=y%radix,y1=Math.floor(y/radix)%radix,y2=Math.floor(y/radix**2);
+      for(const w of ws){
+        if(remaining<=bottom)return;
+        remaining--;
+        const w0=w%radix,w1=Math.floor(w/radix)%radix,w2=Math.floor(w/radix**2);
+        composePart(cp,8,y0,y1,y2,w0,w1,w2,chunks.fc,chunks.ic,view.cp);
+        composePart(ep,12,y0,y1,y2,w0,w1,w2,chunks.fe,chunks.ie,view.ep);
+        const p=middle.get(subgroupKey(cp,ep));
+        if(p===undefined)continue;
+        const ans=rotateMoves(reduceMoves(outer.concat(invert(word(w)),invert(word(p)),word(y))),undo[k]);
+        if(accept(item,rev?invert(ans):ans))return;
+      }
+    }
+  }
+}
+function closingSearch() {
+  const entry=remaining;
+  const quota=Math.min(entry,135000000,90000000+Math.floor(Math.max(0,entry-175000000)/2));
+  const bottom=entry-quota;
+  if(!extendedKeys || !sevenMiddle || !extendedChunks || quota<63000000)return;
+  const smallKeys=extendedKeys.slice();
+  remaining-=smallKeys.length;
+  const base=makeIndex(6),maps=Array.from({length:18},(_,m)=>quotientMaps(new Cube().apply([m])));
+  const atlas=fullEndKeys(base,maps);
+  remaining-=base.used+atlas.visits;
+  const cur=longFirst();
+  function scan(it,k,rev,peel,short){
+    if(remaining<=bottom)return;
+    const S=rev?invert(it.best):it.best;
+    const outer=peel?rotateMoves(S.slice(0,1),orientations[k]):[];
+    const viewAtlas=short?{keys:smallKeys,has:atlas.has}:atlas;
+    wideView(it,k,rev,base,viewAtlas,maps,extendedChunks,sevenMiddle,bottom,0,viewAtlas.keys.length,outer);
+  }
+  for(const it of cur)if(it.best.length===17)scan(it,3,true,false,true);
+  for(const k of [1,0,3])for(const rev of [false,true]){
+    for(const it of cur)if(it.best.length>=18)scan(it,k,rev,true,false);
+    for(const it of cur)if(it.best.length===17)scan(it,k,rev,false,true);
+  }
+}
+closingSearch();
