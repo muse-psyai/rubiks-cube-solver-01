@@ -10,16 +10,13 @@ const output = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const A = [1, 2, 0, 4, 5, 3];
 const B = [0, 2, 4, 3, 5, 1];
 const BASE_NODES = 5_000_000;
-const SWEEP_NODES = 500_000;
+const SWEEP_NODES = 250_000;
 const DEEP_NODES = 10_000_000;
 const IMPROVEMENT_CAP = 660_000_000;
 const BASE_VIEWS = [0, 1, 2, 3, 6, 7];
 const DEEP_FIRST = [5, 28];
 const TARGET = 17;
-const DEEP_OPEN_NODES = 80_000_000;
-const SURGERY_POOL = 24_000_000;
-const BRANCH_NODES = 250_000;
-const CUTS = [4, 6, 8, 2];
+const DEEP_OPEN_NODES = 40_000_000;
 const FORCED_FACES = [1, 2, 4, 5];
 const FORCED_ORIENTATIONS = [0, 1, 3];
 const FORCED_POWERS = [0, 2];
@@ -75,11 +72,11 @@ let remaining = IMPROVEMENT_CAP;
 for (const item of cases) {
   item.numericId = Number(item.id.slice(1));
   item.forward = invert(item.safety);
-  item.saved = new Uint8Array(48);
-  item.deepOrder = [];
   item.d = 0;
   item.s = 0;
-  item.f = 0;
+  item.p = 0;
+  item.t = 0;
+  item.r = 0;
 }
 function searchView(T, Q, v, ceiling, allowance, floor, cachedForward) {
   if (remaining - floor < allowance) return null;
@@ -105,21 +102,6 @@ function tryView(item, v, allowance, floor = 0) {
   return accept(item, searchView(item.cube, item.safety, v, item.best.length - 1,
     allowance, floor, item.forward));
 }
-function trySurgery(item, a, floor) {
-  const S = item.best;
-  const inverseSide = a % 2 === 1;
-  const sideCube = inverseSide ? new Cube().apply(S) : item.cube;
-  const U = inverseSide ? invert(S) : S;
-  const c = CUTS[Math.floor(a / 2) % 4];
-  const prefix = U.slice(0, c);
-  const Q = U.slice(c);
-  const T = sideCube.clone().apply(prefix);
-  const Y = searchView(T, Q, item.surgeryViews[Math.floor(a / 8)], Q.length - 1,
-    BRANCH_NODES, floor);
-  if (Y === null) return;
-  const X = prefix.concat(Y);
-  accept(item, inverseSide ? invert(X) : X);
-}
 function reduceMoves(moves) {
   const stack = [];
   for (const m of moves) {
@@ -133,64 +115,75 @@ function reduceMoves(moves) {
   }
   return stack;
 }
-function tryForced(item, a, floor) {
+function tryForced(item, job, allowance, floor) {
   const S = item.best;
-  const inverseSide = a % 2 === 1;
-  const sideCube = inverseSide ? new Cube().apply(S) : item.cube;
-  const U = inverseSide ? invert(S) : S;
-  const face = FORCED_FACES[Math.floor(a / 6) % 4];
-  const k = FORCED_ORIENTATIONS[Math.floor(a / 2) % 3];
-  const power = FORCED_POWERS[Math.floor(a / 24)];
-  const prefix = [3 * undo[k][face] + power];
+  const sideCube = job.inverse ? new Cube().apply(S) : item.cube;
+  const U = job.inverse ? invert(S) : S;
+  const prefix = rotateMoves(job.moves, undo[job.k]);
   const T = sideCube.clone().apply(prefix);
   const Q = invert(prefix).concat(U);
-  const Y = searchView(T, Q, 2 * k + 1, S.length - 2, BRANCH_NODES, floor);
+  const Y = searchView(T, Q, 2 * job.k + 1, S.length - prefix.length - 1,
+    allowance, floor);
   if (Y === null) return;
   const X = prefix.concat(Y);
-  accept(item, reduceMoves(inverseSide ? invert(X) : X));
+  accept(item, reduceMoves(job.inverse ? invert(X) : X));
 }
+const singles = [];
+for (const power of FORCED_POWERS) {
+  for (const face of FORCED_FACES) {
+    for (const k of FORCED_ORIENTATIONS) {
+      for (const inverse of [false, true]) singles.push({ moves: [3 * face + power], k, inverse });
+    }
+  }
+}
+function extend(jobs) {
+  const result = [];
+  for (const [offset, flip] of [[1, false], [1, true], [-1, false], [-1, true]]) {
+    for (const job of jobs) {
+      const last = job.moves[job.moves.length - 1];
+      const index = FORCED_FACES.indexOf(Math.floor(last / 3));
+      const face = FORCED_FACES[(index + offset + 4) % 4];
+      const power = flip ? 2 - last % 3 : last % 3;
+      result.push({ moves: job.moves.concat(3 * face + power), k: job.k, inverse: job.inverse });
+    }
+  }
+  return result;
+}
+const pairs = extend(singles);
+const triples = extend(pairs);
+let floor = Math.max(0, remaining - 300_000_000);
 for (const item of cases) {
   for (const v of BASE_VIEWS) {
-    if (item.best.length > 14) item.saved[v] = tryView(item, v, BASE_NODES);
+    if (item.best.length > 14 && remaining - floor >= BASE_NODES)
+      tryView(item, v, BASE_NODES, floor);
   }
 }
+floor = Math.max(0, remaining - 105_000_000);
 for (const item of cases) {
   for (const v of sweepViews) {
-    if (item.best.length <= 16) break;
-    item.saved[v] = tryView(item, v, SWEEP_NODES);
-  }
-  const ranked = Array.from({ length: 48 }, (_, v) => v)
-    .sort((a, b) => item.saved[b] - item.saved[a] || a - b);
-  item.surgeryViews = [...new Set([ranked[0], ...DEEP_FIRST, 0, 1, ...ranked])].slice(0, 4);
-  item.deepOrder = DEEP_FIRST.concat(
-    Array.from({ length: 48 }, (_, v) => v)
-      .filter(v => !DEEP_FIRST.includes(v))
-      .sort((a, b) => item.saved[b] - item.saved[a] || a - b)
-  );
-}
-function runDeep(floor) {
-  while (remaining - floor >= DEEP_NODES) {
-    let selected = null;
-    for (const item of cases) {
-      const m = item.best.length;
-      const limit = m <= 17 ? 0 : m <= 19 ? 8 : 1;
-      if (item.d >= limit) continue;
-      if (selected === null || item.d < selected.d ||
-          (item.d === selected.d && (m < selected.best.length ||
-            (m === selected.best.length && item.numericId < selected.numericId)))) {
-        selected = item;
-      }
-    }
-    if (selected === null) break;
-    tryView(selected, selected.deepOrder[selected.d], DEEP_NODES, floor);
-    selected.d++;
+    if (item.best.length <= 16 || remaining - floor < SWEEP_NODES) break;
+    tryView(item, v, SWEEP_NODES, floor);
   }
 }
-function runBranches(counter, limit, floor, attempt) {
-  while (remaining - floor >= BRANCH_NODES) {
+floor = Math.max(0, remaining - DEEP_OPEN_NODES);
+while (remaining - floor >= DEEP_NODES) {
+  let selected = null;
+  for (const item of cases) {
+    const m = item.best.length;
+    const limit = m <= TARGET ? 0 : m <= 19 ? 2 : 1;
+    if (item.d >= limit) continue;
+    if (selected === null || m < selected.best.length ||
+        (m === selected.best.length && item.numericId < selected.numericId)) selected = item;
+  }
+  if (selected === null) break;
+  tryView(selected, DEEP_FIRST[selected.d], DEEP_NODES, floor);
+  selected.d++;
+}
+function runPrefixes(counter, jobs, minLength, allowance, phaseFloor) {
+  while (remaining - phaseFloor >= allowance) {
     let selected = null;
     for (const item of cases) {
-      if (item.best.length <= TARGET || item[counter] >= limit) continue;
+      if (item.best.length < minLength || item[counter] >= jobs.length) continue;
       if (selected === null || item[counter] < selected[counter] ||
           (item[counter] === selected[counter] && (item.best.length > selected.best.length ||
             (item.best.length === selected.best.length && item.numericId < selected.numericId)))) {
@@ -198,11 +191,11 @@ function runBranches(counter, limit, floor, attempt) {
       }
     }
     if (selected === null) break;
-    attempt(selected, selected[counter], floor);
+    tryForced(selected, jobs[selected[counter]], allowance, phaseFloor);
     selected[counter]++;
   }
 }
-runDeep(Math.max(0, remaining - DEEP_OPEN_NODES));
-runBranches('s', 32, Math.max(0, remaining - SURGERY_POOL), trySurgery);
-runBranches('f', 48, 0, tryForced);
-runDeep(0);
+runPrefixes('s', singles, 18, 250_000, Math.max(0, remaining - 120_000_000));
+runPrefixes('p', pairs, 19, 25_000, Math.max(0, remaining - 48_000_000));
+runPrefixes('t', triples, 19, 10_000, 15_000_000);
+runPrefixes('r', singles, 19, 1_000_000, 0);
