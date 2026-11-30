@@ -777,9 +777,15 @@ const HARD_CUBES = 3;
 const HARD_MIN_HTM = 18;
 const HARD_SCAN_NODES = 13_000_000;
 const HARD_FRAME_NODES = 1_900_000;
-function finishHard(base, atlas, maps, chunks, middle) {
+const PROMOTION_NODES = HARD_FRAME_NODES;
+const RESCUE_MIN_HTM = 20;
+const RESCUE_NODES = 8_000_000;
+
+function hardTargets() {
+  return longFirst().filter(it => it.best.length >= HARD_MIN_HTM).slice(0, HARD_CUBES);
+}
+function finishHard(base, atlas, maps, chunks, middle, order) {
   const floor = Math.max(0, remaining - HARD_SCAN_NODES);
-  const order = longFirst().filter(it => it.best.length >= HARD_MIN_HTM).slice(0, HARD_CUBES);
   const groups = new Map();
   for (const it of order) {
     const length = it.best.length;
@@ -799,6 +805,19 @@ function finishHard(base, atlas, maps, chunks, middle) {
         const bottom = Math.max(groupFloor, remaining - HARD_FRAME_NODES);
         interiorView(it, frame, reverse, 0, 0, 6, base, atlas, maps, null, chunks, middle, bottom);
       }
+    }
+  }
+}
+
+function searchPromoted(original, base, atlas, maps, chunks, middle) {
+  const promoted = hardTargets().filter(it => !original.includes(it));
+  if (!promoted.length) return;
+  promoted.sort((a, b) => a.best.length - b.best.length || a.numericId - b.numericId);
+  const floor = Math.max(0, remaining - PROMOTION_NODES);
+  for (const reverse of [false, true]) for (const frame of [0, 1, 3]) {
+    for (const it of promoted) {
+      if (remaining <= floor) return;
+      interiorView(it, frame, reverse, 0, 0, 6, base, atlas, maps, null, chunks, middle, floor);
     }
   }
 }
@@ -827,9 +846,14 @@ function closingSearch() {
     for(const it of cur)if(it.best.length===17)scan(it,k,rev,false,true);
   }
   finishInterior(base, atlas, maps, extendedChunks, sevenMiddle);
-  finishHard(base, atlas, maps, extendedChunks, sevenMiddle);
+  const original = hardTargets();
+  finishHard(base, atlas, maps, extendedChunks, sevenMiddle, original);
+  searchPromoted(original, base, atlas, maps, extendedChunks, sevenMiddle);
 }
 closingSearch();
+
+const longest = longFirst()[0];
+if (longest.best.length >= RESCUE_MIN_HTM) tryView(longest, 0, RESCUE_NODES);
 
 console.error('improvementNodes', IMPROVEMENT_CAP - remaining);
 } catch (error) { console.error(error); }
