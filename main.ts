@@ -359,7 +359,9 @@ const legal = (p,m) => p === 6 || (Math.floor(m/3) !== p && Math.floor(m/3) !== 
 const nextEnds = Array.from({length:7},(_,p) => Array.from({length:18},(_,m)=>m)
   .filter(m=>legal(p,m) && (p!==6 || (quarter(m) && ![0,3].includes(Math.floor(m/3))))));
 const extCost=7716797, middleCost=167024, chunkCost=3502;
+const FILTER_WORDS = 1 << 19;
 function extendedIndex() {
+  const possibleSlices = new Uint32Array(FILTER_WORDS);
   const mask=(1<<22)-1;
   const {keys,head,link,code,unique,active}=endBuffers();
   const maps=Array.from({length:18},(_,m)=>quotientMaps(new Cube().apply([m])));
@@ -372,7 +374,12 @@ function extendedIndex() {
   }
   function visit(d,a,b,c,last,path,allQuarter) {
     const key=qkey(a,b,c), idx=slot(key),i=++used;
-    if(!head[idx]) {unique[distinct]=key;active[distinct++]=idx;keys[idx]=key;}
+    if (!head[idx]) {
+      unique[distinct] = key;
+      active[distinct++] = idx;
+      keys[idx] = key;
+      possibleSlices[(a * 2048 + b) & (FILTER_WORDS - 1)] |= 1 << (c & 31);
+    }
     code[i]=path;link[i]=head[idx];head[idx]=i;
     if(d===7 || (d===6 && !allQuarter))return;
     for(const m of nextEnds[last]) {
@@ -383,7 +390,7 @@ function extendedIndex() {
   }
   visit(0,0,0,rankMask[3840],6,0,true);
   if(used!==extCost || distinct!==unique.length)throw Error('extended word count');
-  return {distinct,head,link,code,unique,active,slot};
+  return {distinct,head,link,code,unique,active,slot,possibleSlices};
 }
 const radix=19**3;
 function makeChunks() {
@@ -475,7 +482,10 @@ function exactScan(item,k,inv,ext,index,chunks,middle,bottom,goal){
   for(let q=0;q<distinct && remaining>bottom && item.best.length>=goal;q++){
     remaining--;
     const key=unique[q],t=Math.floor(key/495),c=key%495,b=t%2048,a=Math.floor(t/2048);
-    const h=slot(qkey(right.twist[a],right.flip[b],right.slice[c]));
+    const twistFlip = right.twist[a] * 2048 + right.flip[b];
+    const slice = right.slice[c];
+    if (!(index.possibleSlices[twistFlip & (FILTER_WORDS - 1)] & (1 << (slice & 31)))) continue;
+    const h = slot(twistFlip * 495 + slice);
     if(!head[h])continue;
     for(let yi=head[active[q]];yi;yi=link[yi]){
       const y=code[yi],y0=y%radix,y1=Math.floor(y/radix)%radix,y2=Math.floor(y/radix**2);
@@ -505,9 +515,9 @@ function firstExtended(index,chunks,middle,bottom) {
     for(const it of targets)if(remaining>bottom && it.best.length===17)exactScan(it,k,inv,[m],index,chunks,middle,bottom,17);
 }
 if (cases.some(it=>it.best.length>=17)) {
-  const bottom=Math.max(remaining-60000000,IMPROVEMENT_CAP-660000000);
-  if(remaining-bottom>=extCost+middleCost+chunkCost){
-    remaining-=extCost+middleCost+chunkCost;
+  const bottom=Math.max(remaining-60000000-FILTER_WORDS,IMPROVEMENT_CAP-660000000);
+  if(remaining-bottom>=extCost+middleCost+chunkCost+FILTER_WORDS){
+    remaining-=extCost+middleCost+chunkCost+FILTER_WORDS;
     const index=extendedIndex(),chunks=makeChunks(),middle=middleTable(6).states;
     extendedKeys=index.unique;extendedChunks=chunks;
     firstExtended(index,chunks,middle,bottom);
@@ -530,8 +540,10 @@ function bridgeScan(it,k,inv,tail,depth,index,middle,maps,bottom,goal) {
   const {head,link,code,slot}=index;
   function visit(d,last,a,b,c){
     remaining--;
-    const h=slot(qkey(a,b,c));
-    if(head[h]){
+    const twistFlip = a * 2048 + b;
+    const possible = index.possibleSlices[twistFlip & (FILTER_WORDS - 1)] & (1 << (c & 31));
+    const h = possible ? slot(twistFlip * 495 + c) : -1;
+    if(h >= 0 && head[h]){
       const front=Array.from(path.subarray(0,d)), partial=view.clone().apply(front);
       for(let j=head[h];j;j=link[j]){
         if(remaining<=bottom || it.best.length<goal)return;
@@ -554,7 +566,7 @@ function bridgeScan(it,k,inv,tail,depth,index,middle,maps,bottom,goal) {
   visit(0,6,...coordinates(view));
 }
 
-    const bridgeFloor=Math.max(0,remaining-8000000);
+    const bridgeFloor=Math.max(0,remaining-2_000_000);
     if(cases.some(it=>it.best.length>=17) && remaining-bridgeFloor>=1133168){
       remaining-=1133168;
       const extendedMiddle=middleTable(7);sevenMiddle=extendedMiddle.states;
@@ -569,7 +581,7 @@ function bridgeScan(it,k,inv,tail,depth,index,middle,maps,bottom,goal) {
   }
 }
 
-const deepFloor=Math.max(0,remaining-60000000);
+const deepFloor=Math.max(0,remaining-15_000_000);
 for(const it of longFirst()){
   if(it.best.length>=18 && remaining-deepFloor>=15000000)tryView(it,6,15000000,deepFloor);
 }
@@ -585,13 +597,22 @@ function fullEndKeys(base,maps) {
   n=0;
   for(let i=0;i<work.length;i++)if(i===0 || work[i]!==work[i-1])work[n++]=work[i];
   const keys=work.subarray(0,n), starts=new Uint32Array(Math.ceil((2187*2048*495)/1024)+1);
-  let j=0;
-  for(let i=0;i<starts.length;i++){
-    while(j<n && (keys[j]>>>10)<i)j++;
-    starts[i]=j;
+  const flags = base.code.subarray(base.used + 1, base.used + 1 + starts.length);
+  if (flags.length !== starts.length) throw Error('range mask capacity');
+  let j = 0;
+  for (let i = 0; i < starts.length; i++) {
+    starts[i] = j;
+    let mask = 0;
+    while (j < n && (keys[j] >>> 10) === i) {
+      mask |= 1 << (keys[j] & 31);
+      j++;
+    }
+    flags[i] = mask;
   }
   function has(key){
-    const hi=key>>>10,stop=starts[hi+1];
+    const hi = key >>> 10;
+    if (!(flags[hi] & (1 << (key & 31)))) return false;
+    const stop = starts[hi+1];
     for(let i=starts[hi];i<stop;i++) if(keys[i]===key)return true;
     return false;
   }
@@ -649,7 +670,7 @@ function wideView(item,k,rev,base,atlas,maps,chunks,middle,bottom,start,end,oute
 }
 function closingSearch() {
   const entry=remaining;
-  const quota=Math.min(entry,135000000,90000000+Math.floor(Math.max(0,entry-175000000)/2));
+  const quota=Math.min(entry, 93_000_000);
   const bottom=entry-quota;
   if(!extendedKeys || !sevenMiddle || !extendedChunks || quota<63000000)return;
   const smallKeys=extendedKeys.slice();
@@ -672,3 +693,5 @@ function closingSearch() {
   }
 }
 closingSearch();
+
+console.error('improvementNodes', IMPROVEMENT_CAP - remaining);
