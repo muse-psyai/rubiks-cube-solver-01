@@ -306,8 +306,11 @@ export function initTables() {
  * B2>, then for each phase-1 solution phase 2 inside the moves left. With `first` it stops at its first solution (as
  * cubejs's solve does); otherwise it goes on for shorter ones until `nodes` are spent. {moves, nodes}; moves null when
  * none fits maxLength.
+ * Improvement callers may keep a checkpoint for the same oriented cube and
+ * mode. A matching ceiling resumes after the last fully searched depth.
+ * nodes includes that prefix, and reused gives its previously paid visits.
  */
-export function solve(cube, { maxLength = 22, nodes = Infinity, first = false } = {}) {
+export function solve(cube, { maxLength = 22, nodes = Infinity, first = false, checkpoint } = {}) {
   initTables();
   const flip0 = COORD.flip.get(cube);
   const twist0 = COORD.twist.get(cube);
@@ -402,6 +405,22 @@ export function solve(cube, { maxLength = 22, nodes = Infinity, first = false } 
     }
   }
 
-  for (let d1 = 0; d1 < bestLen && !stop; d1++) phase1(0, d1, flip0, twist0, slice0, 6);
-  return { moves: best, nodes: Math.min(spent, nodes) };
+  let startDepth = 0;
+  if (checkpoint?.ceiling === maxLength && checkpoint.nodes <= nodes) {
+    startDepth = checkpoint.depth;
+    spent = checkpoint.nodes;
+    best = checkpoint.best;
+    if (best) bestLen = best.length;
+  }
+  const reused = spent;
+  for (let d1 = startDepth; d1 < bestLen && !stop; d1++) {
+    phase1(0, d1, flip0, twist0, slice0, 6);
+    if (checkpoint && !stop) {
+      checkpoint.ceiling = maxLength;
+      checkpoint.depth = d1 + 1;
+      checkpoint.nodes = spent;
+      checkpoint.best = best;
+    }
+  }
+  return { moves: best, nodes: Math.min(spent, nodes), reused };
 }

@@ -70,6 +70,13 @@ const undo = orientations.map(p => {
 });
 const sweepViews = Array.from({ length: 48 }, (_, v) => v).filter(v => v%2 && !BASE_VIEWS.includes(v));
 let remaining = IMPROVEMENT_CAP;
+// Keep reclaimed work outside the intervening windows until the protected
+// passes have run. Returning it restores the balance to actual visits spent.
+let reserved = 0;
+function reserve(visits) {
+  remaining -= visits;
+  reserved += visits;
+}
 for (const item of cases) {
   item.numericId = Number(item.id.slice(1));
   item.forward = invert(item.safety);
@@ -87,8 +94,12 @@ function searchView(T, Q, v, ceiling, allowance, floor, cachedForward) {
   const odd = v % 2;
   const reconstruction = odd ? Q : (cachedForward ?? invert(Q));
   const view = v === 0 ? T : new Cube().apply(rotateMoves(reconstruction, orientations[k]));
-  const result = solve(view, { maxLength: ceiling, nodes: allowance, first: false });
+  return searchOriented(view, k, odd, ceiling, allowance);
+}
+function searchOriented(view, k, odd, ceiling, allowance, checkpoint) {
+  const result = solve(view, { maxLength: ceiling, nodes: allowance, first: false, checkpoint });
   remaining -= result.nodes;
+  if (checkpoint) reserved += result.reused;
   if (result.moves === null) return null;
   const mapped = rotateMoves(result.moves, undo[k]);
   return odd ? invert(mapped) : mapped;
@@ -119,16 +130,29 @@ function reduceMoves(moves) {
   return stack;
 }
 function tryForced(item, job, allowance, floor) {
-  const S = item.best;
-  const sideCube = job.inverse ? new Cube().apply(S) : item.cube;
-  const U = job.inverse ? invert(S) : S;
-  const prefix = rotateMoves(job.moves, undo[job.k]);
-  const T = sideCube.clone().apply(prefix);
-  const Q = invert(prefix).concat(U);
-  const Y = searchView(T, Q, 2 * job.k + 1, S.length - prefix.length - 1,
-    allowance, floor);
+  if (remaining - floor < allowance) return;
+  // Rotated inverse(prefix) multiplied by the fixed oriented cube is the
+  // same residual as reconstructing the entire current solution each time.
+  const index = 2 * job.k + Number(job.inverse);
+  item.forcedRoots ??= [];
+  if (!item.forcedRoots[index]) {
+    const word = job.inverse ? item.forward : item.safety;
+    item.forcedRoots[index] = new Cube().apply(rotateMoves(word, orientations[job.k]));
+  }
+  const root = item.forcedRoots[index];
+  const view = new Cube().apply(invert(job.moves)).cornerMultiply(root).edgeMultiply(root);
+  // A fixed turn in the same frame defines the same residual even when its
+  // reconstruction word changes. Retain completed depth layers for the retry.
+  let checkpoint;
+  if (retryJobs.has(job)) {
+    item.prefixHistory ??= new Map();
+    if (!item.prefixHistory.has(job)) item.prefixHistory.set(job, {});
+    checkpoint = item.prefixHistory.get(job);
+  }
+  const ceiling = item.best.length - job.moves.length - 1;
+  const Y = searchOriented(view, job.k, true, ceiling, allowance, checkpoint);
   if (Y === null) return;
-  const X = prefix.concat(Y);
+  const X = rotateMoves(job.moves, undo[job.k]).concat(Y);
   accept(item, reduceMoves(job.inverse ? invert(X) : X));
 }
 const singles = [];
@@ -152,6 +176,7 @@ function extend(jobs) {
   }
   return result;
 }
+const retryJobs = new Set(singles.slice(0, 16));
 const pairs = extend(singles);
 const triples = extend(pairs);
 function prependPhaseTwo(jobs) {
@@ -179,7 +204,8 @@ floor = Math.max(0, remaining - 52_500_000);
 for (const item of cases) {
   for (const v of sweepViews) {
     if (item.best.length <= 16 || remaining - floor < SWEEP_NODES) break;
-    tryView(item, v, SWEEP_NODES, floor);
+    if (item.best.length >= 19) tryView(item, v, SWEEP_NODES, floor);
+    else reserve(SWEEP_NODES);
   }
 }
 floor = Math.max(0, remaining - DEEP_OPEN_NODES);
@@ -670,18 +696,18 @@ function wideView(item,k,rev,base,atlas,maps,chunks,middle,bottom,start,end,oute
   }
 }
 // Index shallow source cosets in spare link storage. Word buckets stay in the depth-six index.
-function shortSources(base, maps) {
+function shortSources(base, maps, depth = 4) {
   const keys = base.link.subarray(base.used + 1);
-  if (keys.length < 7_803) throw Error('interior catalog capacity');
   const seen = new Set();
   function visit(d, twist, flip, slice, last) {
     remaining--;
     const key = qkey(twist, flip, slice);
     if (!seen.has(key)) {
+      if (seen.size >= keys.length) throw Error('interior catalog capacity');
       keys[seen.size] = key;
       seen.add(key);
     }
-    if (d === 4) return;
+    if (d === depth) return;
     for (const move of nextEnds[last]) {
       const map = maps[move];
       visit(d + 1, map.twist[twist], map.flip[flip], map.slice[slice], Math.floor(move / 3));
@@ -701,17 +727,58 @@ function longestBlock(side) {
   }
   return [lo, hi];
 }
-function interiorView(it, k, rev, left, right, depth, base, atlas, maps, short, chunks, middle, floor) {
+const scanHistory = new Map();
+function interiorView(it, k, rev, left, right, depth, base, atlas, maps, short, chunks, middle, floor, exterior) {
   const side = rotateMoves(rev ? invert(it.best) : it.best, orientations[k]);
-  const A = side.slice(0,left), B = right ? side.slice(-right) : [];
-  const view = new Cube().apply(B).apply(invert(side)).apply(A);
-  const T = quotientMaps(view), cp = new Uint8Array(8), ep = new Uint8Array(12), ws = [];
+  const A = exterior ?? side.slice(0,left), B = right ? side.slice(-right) : [];
+  if (exterior) {
+    scanInterior(it, k, rev, depth, base, atlas, maps, short, chunks, middle, floor, side, A, B, exterior);
+    return;
+  }
+  // The cubie state represented by the whole solution is invariant under a
+  // shortening. Identical ends in this frame give the same residual and
+  // candidate sequence. The acceptance threshold can only become stricter.
+  const key = [it.id,k,Number(rev),depth,A.join('.'),B.join('.')].join('/');
+  const previous = scanHistory.get(key);
+  const start = remaining, allowance = start - floor, length = it.best.length;
+  if (previous && (previous.complete || previous.visits >= allowance)) {
+    reserve(Math.min(allowance, previous.visits));
+    return;
+  }
+  scanInterior(it, k, rev, depth, base, atlas, maps, short, chunks, middle, floor, side, A, B);
+  if (it.best.length === length)
+    scanHistory.set(key, {visits:start-remaining, complete:remaining>floor});
+}
+function scanInterior(it, k, rev, depth, base, atlas, maps, short, chunks, middle, floor, side, A, B, exterior) {
+  let view, T, step, second, third;
+  if (exterior) {
+    const index = 2*k + Number(rev);
+    it.exteriorRoots ??= [];
+    if (!it.exteriorRoots[index]) {
+      const origin = new Cube().apply(invert(side));
+      it.exteriorRoots[index] = {origin, transform:quotientMaps(origin)};
+    }
+    const root = it.exteriorRoots[index];
+    view = root.origin.clone().apply(A);
+    T = root.transform;
+    step = maps[A[0]];
+    if (A.length >= 2) second = maps[A[1]];
+    if (A.length === 3) third = maps[A[2]];
+  } else {
+    view = new Cube().apply(B).apply(invert(side)).apply(A);
+    T = quotientMaps(view);
+  }
+  const cp = new Uint8Array(8), ep = new Uint8Array(12), ws = [];
   const shallow = depth < 6, count = shallow ? short.length : base.distinct;
   const limit = 19 ** depth;
   for (let i = 0; i < count && remaining > floor; i++) {
     remaining--;
     const key = shallow ? short[i] : base.unique[i], t = Math.floor(key / 495);
-    const dest = qkey(T.twist[t >>> 11], T.flip[t % 2048], T.slice[key % 495]);
+    let a=T.twist[t >>> 11], b=T.flip[t % 2048], c=T.slice[key % 495];
+    if (step) { a=step.twist[a]; b=step.flip[b]; c=step.slice[c]; }
+    if (second) { a=second.twist[a]; b=second.flip[b]; c=second.slice[c]; }
+    if (third) { a=third.twist[a]; b=third.flip[b]; c=third.slice[c]; }
+    const dest = qkey(a,b,c);
     if (!atlas.has(dest)) continue;
     getEnds(dest, base, maps, ws, floor);
     if (remaining <= floor) return;
@@ -839,6 +906,57 @@ function finalFrames(base, atlas, maps, chunks, middle, views, quota, perJob) {
   }
 }
 
+// Spend the released visits on new endpoint words, independent of the
+// incumbent's first turn. Every axis/direction is tried across the live list.
+function spendReserve(base, atlas, maps, chunks, middle) {
+  const bottom = remaining;
+  remaining += reserved;
+  reserved = 0;
+  if (remaining - bottom < 117 || !cases.some(it => it.best.length >= 17)) return;
+  const turns = [3,6,0,4,7,1,5,8,2,12,15,9,13,16,10,14,17,11];
+  const singles = turns.map(m => [m]), pairs = [];
+  for (let offset = 1; offset <= turns.length; offset++) for (let i = 0; i < turns.length; i++) {
+    const a = turns[i], b = turns[(i+offset)%turns.length];
+    if (legal(Math.floor(a/3),b)) pairs.push([a,b]);
+  }
+  const triples = [];
+  for (let offset = 1; offset <= turns.length; offset++) for (const pair of pairs) {
+    const last = pair[1], next = turns[(turns.indexOf(last)+offset)%turns.length];
+    if (legal(Math.floor(last/3),next)) triples.push([...pair,next]);
+  }
+  function pass(minLength, depth, ends, perJob, limit, targets) {
+    const order = longFirst().filter(it => it.best.length >= minLength && (!targets || targets.has(it)));
+    const floor = Math.max(bottom, remaining - limit);
+    if (!order.length || remaining <= floor) return;
+    // The spare link region can hold one shallow catalog at a time.
+    const setup = [0,9,117,1557,20781,277389,0][depth];
+    if (remaining-floor < setup) return;
+    const short = depth < 6 ? shortSources(base, maps, depth) : null;
+    for (const outside of ends) for (const frame of [0,1,3]) for (const reverse of [false,true]) {
+      for (const it of order) {
+        if (remaining <= floor) return;
+        if (it.best.length < minLength) continue;
+        interiorView(it, frame, reverse, 0, 0, depth, base, atlas, maps, short,
+          chunks, middle, Math.max(floor,remaining-perJob), outside);
+      }
+    }
+  }
+  const initial = cases.map(it => it.best);
+  pass(17, 3, pairs, 60_000, 4_000_000);
+  const shallowHit = cases.some((it,i) => it.best !== initial[i]);
+  const hard = new Set(cases.filter(it => it.best.length >= 19));
+  pass(19, 5, singles, 130_000, 2_000_000);
+  const deep = () => pass(18, 6, singles, 200_000, 10_000_000, hard);
+  const outside = () => pass(17, 2, triples, 60_000, 12_000_000);
+  if (shallowHit && cases.some(it => it.best.length >= 19)) {
+    outside();
+    deep();
+  } else {
+    deep();
+    outside();
+  }
+}
+
 function closingSearch() {
   const entry=remaining;
   const quota=Math.min(entry, 93_000_000);
@@ -874,6 +992,7 @@ function closingSearch() {
     const rotatedViews = Array.from({length: 18}, (_, i) => i + 6)
       .flatMap(frame => [[frame, true], [frame, false]]);
     finalFrames(base, atlas, maps, extendedChunks, sevenMiddle, rotatedViews, ROTATED_FRAME_NODES, ROTATED_JOB_NODES);
+    spendReserve(base, atlas, maps, extendedChunks, sevenMiddle);
   };
 }
 const finalCleanup = closingSearch();
@@ -881,6 +1000,7 @@ const finalCleanup = closingSearch();
 const longest = longFirst()[0];
 if (longest.best.length >= RESCUE_MIN_HTM) tryView(longest, 0, RESCUE_NODES);
 finalCleanup?.();
+remaining += reserved; // Also return unspent credit if closing was skipped.
 
 console.error('improvementNodes', IMPROVEMENT_CAP - remaining);
 } catch (error) { console.error(error); }
